@@ -35,7 +35,7 @@
   <section id="login">
     <h2>QR Attendance</h2>
     <form id="loginForm">
-      <input id="key" type="password" placeholder="Admin password or scanner PIN" required>
+      <input id="key" type="password" placeholder="Officer password" required>
       <button class="primary">Enter</button>
     </form>
     <p id="loginError"></p>
@@ -44,6 +44,7 @@
   <section id="app" class="hidden">
     <div id="banner" class="closed">No page selected</div>
     <p id="info"></p>
+    <div class="row"><button id="adminBtn">Admin mode</button></div>
     <div id="admin" class="row hidden">
       <button id="newBtn">New page</button>
       <button id="modeBtn">Switch mode</button>
@@ -63,6 +64,16 @@
 </main>
 <nav id="tabs" class="hidden"></nav>
 
+<dialog id="adminDialog">
+  <form id="adminForm">
+    <h3>Admin mode</h3>
+    <input id="adminKey" type="password" placeholder="Admin password" required>
+    <button class="primary">Unlock</button>
+    <p id="adminError"></p>
+    <div class="row"><button type="button" id="adminCancel">Cancel</button></div>
+  </form>
+</dialog>
+
 <dialog id="newDialog">
   <form id="newForm">
     <h3>New page</h3>
@@ -77,10 +88,10 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
 <script>
-const API_URL = 'https://script.google.com/macros/s/AKfycbzMf7ICm3xtBqSRCJDPR4lQBWtOxPX8sSzDWrDr4PDnPdjGfr-rDyFqoFcjcq3sqLMA/exec';
+const API_URL = 'https://script.google.com/macros/s/AKfycbwtgMEOGtUoGxJtWkapKKzkygXFB0m3sa4PwaoZTNlo75AYKEMNlHHNtWrWvIPTu8oN/exec';
 
 const $ = id => document.getElementById(id);
-let key = '', role = '', pages = [], current = '', camera = null;
+let key = '', officerKey = '', role = '', pages = [], current = '', camera = null;
 let busy = false, lastId = '', lastTime = 0;
 
 async function api(action, data = {}) {
@@ -101,6 +112,12 @@ function show(type, text) {
 }
 
 const selected = () => pages.find(p => p.page === current);
+
+function setRole(r) {
+  role = r;
+  $('admin').classList.toggle('hidden', role !== 'admin');
+  $('adminBtn').textContent = role === 'admin' ? 'Exit admin mode' : 'Admin mode';
+}
 
 function render() {
   if (!selected()) current = pages.length ? pages[pages.length - 1].page : '';
@@ -146,7 +163,7 @@ async function refreshPages() {
 async function onScan(text) {
   const id = text.trim();
   const now = Date.now();
-  if (busy || !current || $('newDialog').open) return;
+  if (busy || !current || $('newDialog').open || $('adminDialog').open) return;
   if (id === lastId && now - lastTime < 5000) return;
   busy = true; lastId = id; lastTime = now;
   show('', 'Saving ' + id + ' ...');
@@ -171,11 +188,11 @@ $('loginForm').onsubmit = async e => {
   $('loginError').textContent = 'Checking...';
   try {
     const r = await api('login');
-    role = r.role; pages = r.pages;
+    pages = r.pages; officerKey = key;
+    setRole(r.role);
     $('login').classList.add('hidden');
     $('app').classList.remove('hidden');
     $('tabs').classList.remove('hidden');
-    $('admin').classList.toggle('hidden', role !== 'admin');
     render(); loadList();
     // picks up mode or status changes made by the admin
     setInterval(() => { if (!document.hidden && !busy) refreshPages().catch(() => {}); }, 8000);
@@ -213,6 +230,30 @@ $('statusBtn').onclick = () => {
   const status = selected().status === 'Open' ? 'Closed' : 'Open';
   if (status === 'Closed' && !confirm('Stop new entries for "' + current + '"?')) return;
   adminAction('setStatus', { page: current, status });
+};
+$('adminBtn').onclick = () => {
+  if (role === 'admin') {
+    // if the admin password was used at login, exiting returns to the login screen
+    if (key === officerKey) return location.reload();
+    key = officerKey;
+    return setRole('scanner');
+  }
+  $('adminForm').reset();
+  $('adminError').textContent = '';
+  $('adminDialog').showModal();
+};
+$('adminCancel').onclick = () => $('adminDialog').close();
+$('adminForm').onsubmit = async e => {
+  e.preventDefault();
+  const attempt = $('adminKey').value;
+  $('adminError').textContent = 'Checking...';
+  try {
+    const r = await api('login', { key: attempt });
+    if (r.role !== 'admin') throw new Error('Not the admin password');
+    key = attempt;
+    setRole('admin');
+    $('adminDialog').close();
+  } catch (err) { $('adminError').textContent = err.message; }
 };
 $('listBtn').onclick = loadList;
 $('newBtn').onclick = () => $('newDialog').showModal();
