@@ -178,8 +178,10 @@ async function loadList() {
 }
 
 async function refreshPages() {
+  const before = current;
   pages = (await api('listPages')).pages;
   render();
+  if (current !== before) loadList(); // the open page was deleted or a first page appeared
 }
 
 async function onScan(text) {
