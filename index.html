@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QR Attendance</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f2f3f5; color: #1c1c1e; padding-bottom: 76px; }
+  main { max-width: 520px; margin: auto; padding: 12px; }
+  .hidden { display: none !important; }
+  input, button { font: inherit; padding: 10px 12px; border-radius: 8px; border: 1px solid #bbb; }
+  input { width: 100%; margin-bottom: 8px; }
+  button { background: #fff; color: inherit; cursor: pointer; }
+  button.primary { background: #1f4fd8; border-color: #1f4fd8; color: #fff; width: 100%; }
+  .row { display: flex; gap: 8px; margin: 8px 0; }
+  .row button { flex: 1; }
+  #banner { color: #fff; text-align: center; padding: 12px; border-radius: 10px; font-size: 1.4rem; font-weight: 700; }
+  .in { background: #1a7f37; } .out { background: #c2410c; } .closed { background: #6b7280; }
+  #reader { margin-top: 8px; border-radius: 10px; overflow: hidden; }
+  #result { margin: 8px 0; padding: 14px; border-radius: 10px; text-align: center; background: #fff; min-height: 52px; white-space: pre-line; }
+  #result.saved { background: #d1fadf; } #result.duplicate { background: #fef3c7; }
+  #result.unknown, #result.closed, #result.error { background: #fee2e2; }
+  table { width: 100%; border-collapse: collapse; background: #fff; font-size: .85rem; }
+  th, td { border: 1px solid #ddd; padding: 6px; text-align: center; }
+  td:nth-child(2) { text-align: left; }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 6px; overflow-x: auto; background: #fff; border-top: 1px solid #ccc; padding: 10px; }
+  nav button { white-space: nowrap; }
+  nav button.active { background: #1c1c1e; color: #fff; }
+  dialog { border: 0; border-radius: 12px; width: min(92vw, 400px); }
+</style>
+</head>
+<body>
+<main>
+  <section id="login">
+    <h2>QR Attendance</h2>
+    <form id="loginForm">
+      <input id="key" type="password" placeholder="Admin password or scanner PIN" required>
+      <button class="primary">Enter</button>
+    </form>
+    <p id="loginError"></p>
+  </section>
+
+  <section id="app" class="hidden">
+    <div id="banner" class="closed">No page selected</div>
+    <p id="info"></p>
+    <div id="admin" class="row hidden">
+      <button id="newBtn">New page</button>
+      <button id="modeBtn">Switch mode</button>
+      <button id="statusBtn">Stop entries</button>
+    </div>
+    <div id="reader"></div>
+    <div class="row">
+      <button id="camBtn">Start camera</button>
+      <button id="listBtn">Refresh list</button>
+    </div>
+    <div id="result">Ready</div>
+    <table>
+      <thead><tr><th>No.</th><th>Name</th><th>Year</th><th>In</th><th>Out</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+</main>
+<nav id="tabs" class="hidden"></nav>
+
+<dialog id="newDialog">
+  <form id="newForm">
+    <h3>New page</h3>
+    <input id="pageName" placeholder="Page name (tab label)" maxlength="60" required>
+    <input id="eventName" placeholder="Event name">
+    <input id="eventDate" type="date">
+    <input id="venue" placeholder="Venue (optional)">
+    <button class="primary">Create</button>
+    <div class="row"><button type="button" id="cancelBtn">Cancel</button></div>
+  </form>
+</dialog>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script>
+const API_URL = 'https://script.google.com/macros/s/AKfycbzMf7ICm3xtBqSRCJDPR4lQBWtOxPX8sSzDWrDr4PDnPdjGfr-rDyFqoFcjcq3sqLMA/exec';
+
+const $ = id => document.getElementById(id);
+let key = '', role = '', pages = [], current = '', camera = null;
+let busy = false, lastId = '', lastTime = 0;
+
+async function api(action, data = {}) {
+  // text/plain avoids a CORS preflight, which Apps Script cannot answer
+  const res = await fetch(API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action, key, ...data })
+  });
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error);
+  return json;
+}
+
+function show(type, text) {
+  $('result').className = type;
+  $('result').textContent = text;
+}
+
+const selected = () => pages.find(p => p.page === current);
+
+function render() {
+  if (!selected()) current = pages.length ? pages[pages.length - 1].page : '';
+  const p = selected();
+
+  $('tabs').replaceChildren(...pages.map(x => {
+    const b = document.createElement('button');
+    b.textContent = x.page + (x.status === 'Closed' ? ' (closed)' : '');
+    if (x.page === current) b.className = 'active';
+    b.onclick = () => { current = x.page; lastId = ''; show('', 'Ready'); render(); loadList(); };
+    return b;
+  }));
+
+  const closed = !p || p.status === 'Closed';
+  $('banner').className = closed ? 'closed' : p.mode;
+  $('banner').textContent = !p ? 'No page yet' : closed ? 'CLOSED' : p.mode === 'in' ? 'SIGN IN' : 'SIGN OUT';
+  $('info').textContent = p ? [p.event, p.date, p.venue].filter(Boolean).join(' | ') : '';
+  $('modeBtn').disabled = closed;
+  $('modeBtn').textContent = p && p.mode === 'out' ? 'Switch to Sign In' : 'Switch to Sign Out';
+  $('statusBtn').disabled = !p;
+  $('statusBtn').textContent = p && p.status === 'Closed' ? 'Reopen page' : 'Stop entries';
+}
+
+async function loadList() {
+  const page = current;
+  if (!page) return $('rows').replaceChildren();
+  try {
+    const { rows } = await api('listAttendance', { page });
+    if (page !== current) return;
+    $('rows').replaceChildren(...rows.slice().reverse().map(r => {
+      const tr = document.createElement('tr');
+      [r.no, r.name, r.year, r.signIn, r.signOut].forEach(v => tr.insertCell().textContent = v);
+      return tr;
+    }));
+  } catch (e) { show('error', e.message); }
+}
+
+async function refreshPages() {
+  pages = (await api('listPages')).pages;
+  render();
+}
+
+async function onScan(text) {
+  const id = text.trim();
+  const now = Date.now();
+  if (busy || !current || $('newDialog').open) return;
+  if (id === lastId && now - lastTime < 5000) return;
+  busy = true; lastId = id; lastTime = now;
+  show('', 'Saving ' + id + ' ...');
+  try {
+    const page = current;
+    const r = await api('scan', { page, id });
+    const p = pages.find(x => x.page === page);
+    if (p) { p.mode = r.mode; p.status = r.status; }
+    render();
+    show(r.result, (r.student ? r.student.name + '\n' : '') + r.message);
+    if (r.result === 'saved') { if (navigator.vibrate) navigator.vibrate(150); loadList(); }
+  } catch (e) {
+    lastId = '';
+    show('error', 'NOT SAVED: ' + e.message);
+  }
+  busy = false;
+}
+
+$('loginForm').onsubmit = async e => {
+  e.preventDefault();
+  key = $('key').value;
+  $('loginError').textContent = 'Checking...';
+  try {
+    const r = await api('login');
+    role = r.role; pages = r.pages;
+    $('login').classList.add('hidden');
+    $('app').classList.remove('hidden');
+    $('tabs').classList.remove('hidden');
+    $('admin').classList.toggle('hidden', role !== 'admin');
+    render(); loadList();
+    // picks up mode or status changes made by the admin
+    setInterval(() => { if (!document.hidden && !busy) refreshPages().catch(() => {}); }, 8000);
+  } catch (err) { $('loginError').textContent = err.message; }
+};
+
+$('camBtn').onclick = async () => {
+  try {
+    if (camera) {
+      await camera.stop(); camera.clear(); camera = null;
+      $('camBtn').textContent = 'Start camera';
+      return;
+    }
+    camera = new Html5Qrcode('reader');
+    await camera.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 230, height: 230 } }, onScan);
+    $('camBtn').textContent = 'Stop camera';
+  } catch (e) {
+    camera = null;
+    show('error', 'Camera failed: ' + (e.message || e));
+  }
+};
+
+async function adminAction(action, data) {
+  try {
+    pages = (await api(action, data)).pages;
+    render();
+  } catch (e) { show('error', e.message); }
+}
+
+$('modeBtn').onclick = () => {
+  lastId = '';
+  adminAction('setMode', { page: current, mode: selected().mode === 'in' ? 'out' : 'in' });
+};
+$('statusBtn').onclick = () => {
+  const status = selected().status === 'Open' ? 'Closed' : 'Open';
+  if (status === 'Closed' && !confirm('Stop new entries for "' + current + '"?')) return;
+  adminAction('setStatus', { page: current, status });
+};
+$('listBtn').onclick = loadList;
+$('newBtn').onclick = () => $('newDialog').showModal();
+$('cancelBtn').onclick = () => $('newDialog').close();
+$('newForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const r = await api('createPage', {
+      page: $('pageName').value, event: $('eventName').value,
+      date: $('eventDate').value, venue: $('venue').value
+    });
+    pages = r.pages; current = r.page;
+    $('newDialog').close(); e.target.reset();
+    render(); loadList();
+  } catch (err) { alert(err.message); }
+};
+</script>
+</body>
+</html>
