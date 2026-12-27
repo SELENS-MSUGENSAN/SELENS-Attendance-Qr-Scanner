@@ -23,7 +23,7 @@
   #result.saved { background: #d1fadf; } #result.duplicate { background: #fef3c7; }
   #result.unknown, #result.closed, #result.error { background: #fee2e2; }
   table { width: 100%; border-collapse: collapse; background: #fff; font-size: .85rem; }
-  th, td { border: 1px solid #ddd; padding: 6px; text-align: center; }
+  th, td { border: 1px solid #ddd; padding: 6px; text-align: center; white-space: pre-line; }
   td:nth-child(2) { text-align: left; }
   nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 6px; overflow-x: auto; background: #fff; border-top: 1px solid #ccc; padding: 10px; }
   nav button { white-space: nowrap; }
@@ -79,7 +79,7 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
 <script>
-const API_URL = 'https://script.google.com/macros/s/AKfycbymJ6sr90zn3UMCEcwWWAJDwc_PulOQThIFfm5YBkKKOZPirhD06QwW1e2zmUa2e84N/exec';
+const API_URL = 'https://script.google.com/macros/s/AKfycbxHll-reTa0bO7QbVBqD-aslJfUV357b_nGrbGz53hQ5JFiNZPTOJBRvPhfzCWxdmG6/exec';
 
 const $ = id => document.getElementById(id);
 let key = '', pages = [], current = '', camera = null, tabCount = 0;
@@ -144,7 +144,7 @@ async function loadList() {
     if (page !== current) return;
     $('rows').replaceChildren(...rows.slice().reverse().map(r => {
       const tr = document.createElement('tr');
-      [r.no, r.name, r.year, r.signIn, r.signOut].forEach(v => tr.insertCell().textContent = v);
+      [r.no, r.name, r.year, (r.signIn + '\n' + (r.timeIn || '')).trim(), (r.signOut + '\n' + (r.timeOut || '')).trim()].forEach(v => tr.insertCell().textContent = v);
       return tr;
     }));
   } catch (e) { show('error', e.message); }
